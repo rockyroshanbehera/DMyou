@@ -1,19 +1,63 @@
-# DMyou architecture
+# DMyou Architecture
 
-## Current MVP scope
+## System Overview
 
-The public Next.js application and creator dashboard live in `frontend/`. `backend/` contains a FastAPI API, SQLAlchemy models, keyword automation service, webhook controller, and Celery worker boundary. Docker Compose starts PostgreSQL, Redis, the API, and the worker together.
+DMyou is structured into two main tiers:
+1. **Frontend Studio (`frontend/`)**: Next.js 16 (App Router), React 19, TypeScript, and Tailwind CSS. Provides creator onboarding, an interactive visual trigger simulator, automation flow builder, lead CRM table, and real-time activity log streams.
+2. **Backend Engine (`backend/`)**: FastAPI, SQLAlchemy 2.0, Pydantic v2, PostgreSQL/SQLite, Redis, and Celery. Handles webhook ingestion, signature validation, rule evaluation, variable interpolation, anti-spam rate limiting, and Instagram Graph API dispatch.
 
-## Planned production flow
+---
 
-1. A creator authenticates through Clerk and connects an Instagram professional account through Meta OAuth.
-2. Meta sends comment events to a verified FastAPI webhook.
-3. The API validates the event, persists it, and schedules automation evaluation through Celery and Redis.
-4. A worker matches active rules, sends permitted DMs through the Graph API, and stores the contact and analytics event in PostgreSQL.
-5. The Next.js dashboard reads scoped API data and presents leads, automation health, and analytics.
+## Event Ingestion & Execution Pipeline
 
-Tokens will be encrypted at rest; passwords are never collected by DMyou.
+```text
+Incoming Event (Meta Webhook or Simulator)
+                      │
+                      ▼
+┌──────────────────────────────────────────────┐
+│  FastAPI Controller (/webhooks/instagram)    │
+│  - X-Hub-Signature-256 HMAC verification     │
+│  - Parse comments, mentions, story replies   │
+└─────────────────────┬────────────────────────┘
+                      │
+                      ▼
+┌──────────────────────────────────────────────┐
+│  Automation Matching Engine                  │
+│  - Match keyword (contains, exact, starts)   │
+│  - Filter post_id or trigger_type            │
+│  - Check per-user anti-spam cooldown         │
+└─────────────────────┬────────────────────────┘
+                      │
+                      ▼
+┌──────────────────────────────────────────────┐
+│  Message Interpolation & Variation Selector  │
+│  - Replace {{username}}, {{first_name}}      │
+│  - Rotate anti-spam text variations          │
+│  - Prepare public comment reply (if enabled) │
+└─────────────────────┬────────────────────────┘
+                      │
+                      ▼
+┌──────────────────────────────────────────────┐
+│  Instagram Graph API Dispatcher / Worker     │
+│  - Private DM / Reply via /v21.0/messages    │
+│  - Public comment reply via /v21.0/replies   │
+│  - Sandbox simulation fallback in dev mode   │
+└─────────────────────┬────────────────────────┘
+                      │
+                      ▼
+┌──────────────────────────────────────────────┐
+│  Persistence & Audit Trail                   │
+│  - Store/Update Lead in Database             │
+│  - Record ActivityLog event                  │
+│  - Increment messages_sent counters          │
+└──────────────────────────────────────────────┘
+```
 
-## Integration boundary
+---
 
-The included webhook endpoint accepts normalized comment payloads so the automation pipeline can be exercised locally. Before Meta production approval, add a verify token, validate the `X-Hub-Signature-256` header using `META_APP_SECRET`, map Graph webhook payloads into the normalized schema, and replace the worker placeholder with a Graph API sender. Clerk and Razorpay also require their live credentials and server-side verification before enabling customer access.
+## Security & Anti-Spam Architecture
+
+- **HMAC SHA-256 Webhook Verification**: Ensures all incoming webhook events originate from Meta.
+- **Spin-Syntax Variations**: Multiple message templates avoid sending identical strings repeatedly, preventing Instagram spam filters from flagging accounts.
+- **Per-User Cooldown**: Blocks redundant DMs to the same user within configurable timeframes (default: 24h).
+- **Celery Rate-Limiting Jitter**: Applies slight variable delays before outbound message calls to mimic human conversation pacing.
